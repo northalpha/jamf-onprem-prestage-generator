@@ -4,18 +4,6 @@
 > Jamf Pro prestage / zero-touch enrollment** installs — no Cloud
 > Distribution Point required.
 
-<details>
-<summary>Suggested GitHub repo settings</summary>
-
-- **Repo name:** `jamf-onprem-prestage-generator`
-- **Description (for the GitHub "About" field):** Signs macOS packages
-  and generates Jamf-compatible manifest.plist files for on-prem Jamf
-  Pro prestage/zero-touch installs.
-- **Topics:** `jamf`, `jamf-pro`, `macos`, `mdm`, `prestage`,
-  `zero-touch-enrollment`, `code-signing`, `shell-script`
-
-</details>
-
 A small macOS shell script that automates the "fetch → sign → manifest"
 workflow for packages you want to install during Jamf Pro **prestage /
 zero-touch enrollment**.
