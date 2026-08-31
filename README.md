@@ -3,7 +3,7 @@
 > Sign packages and generate Jamf-compatible manifests for **on-prem
 > Jamf Pro prestage / zero-touch enrollment** installs — no Cloud
 > Distribution Point required.
-
+> 
 A small macOS shell script that automates the "fetch → sign → manifest"
 workflow for packages you want to install during Jamf Pro **prestage /
 zero-touch enrollment**.
@@ -58,8 +58,7 @@ chmod +x jamf-onprem-prestage-generator.sh
 You'll be prompted for:
 
 - **Upload URL** — the base URL where the *signed* packages will be
-  hosted once you upload them (e.g. your Jamf Cloud distribution point,
-  or any HTTPS host you control). The script appends the signed
+  hosted once you upload them (e.g. CDN or any other public reachable Distribution Point). The script appends the signed
   package's filename to this URL when building the manifest.
 - **Signing CA Name** — the name of the certificate in your keychain to
   sign with (see [Configuring the Signing CA](#configuring-the-signing-ca)
@@ -67,6 +66,34 @@ You'll be prompted for:
 
 All output (downloaded packages, signed packages, and manifests) is
 written to a timestamped folder under `~/Downloads/JamfBuild_<timestamp>`.
+
+### Example output
+
+After a run for two packages, the working directory looks like this:
+
+```
+/Users/stefan/Downloads/JamfBuild_20260831_154752
+.rwxr-xr-x northalpha staff 3.0 KB Mon Aug 31 15:47:55 2026  CreatePKGManifest.sh
+.rw-r--r-- northalpha wheel 753 B  Mon Aug 31 15:48:14 2026  manifest-Setup.Checklist-1.1-78.signed.pkg.plist
+.rw-r--r-- northalpha wheel 754 B  Mon Aug 31 15:48:13 2026  manifest-Setup.Manager-1.4.7-652.signed.pkg.plist
+.rw-r--r-- northalpha staff 8.5 MB Mon Aug 31 15:47:55 2026  Setup.Checklist-1.1-78.pkg
+.rw-r--r-- northalpha staff 8.5 MB Mon Aug 31 15:48:13 2026  Setup.Checklist-1.1-78.signed.pkg
+.rw-r--r-- northalpha staff 1.8 MB Mon Aug 31 15:47:53 2026  Setup.Manager-1.4.7-652.pkg
+.rw-r--r-- northalpha staff 1.8 MB Mon Aug 31 15:48:12 2026  Setup.Manager-1.4.7-652.signed.pkg
+```
+
+For each downloaded package you get:
+- the original, unsigned `.pkg` (kept for reference)
+- a `.signed.pkg` — the one you actually upload to your distribution
+  point/host
+- a `manifest-<signed-pkg-name>.plist` — upload this alongside the
+  signed package and reference it in your Jamf Pro prestage
+  configuration
+
+`CreatePKGManifest.sh` itself is also left in the folder since it's
+reused for every package in the same run.
+
+---
 
 ### Non-interactive usage
 
@@ -133,7 +160,7 @@ frequently, or from a shared IP/CI runner), set a
 for public repositories:
 
 ```bash
-export GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxx"
+export GITHUB_TOKEN="gh_xxxxxxxxxxxxxxxxxxxx"
 ```
 
 ---
@@ -227,4 +254,5 @@ changelog) with the help of Claude (Anthropic).
 
 ## License
 
-Add your license of choice here (e.g. MIT) before publishing.
+MIT — see [LICENSE](LICENSE). Use it, modify it, sell it, do whatever
+you like with it.
