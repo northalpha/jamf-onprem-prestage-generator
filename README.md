@@ -1,0 +1,242 @@
+# jamf-onprem-prestage-generator
+
+> Sign packages and generate Jamf-compatible manifests for **on-prem
+> Jamf Pro prestage / zero-touch enrollment** installs — no Cloud
+> Distribution Point required.
+
+<details>
+<summary>Suggested GitHub repo settings</summary>
+
+- **Repo name:** `jamf-onprem-prestage-generator`
+- **Description (for the GitHub "About" field):** Signs macOS packages
+  and generates Jamf-compatible manifest.plist files for on-prem Jamf
+  Pro prestage/zero-touch installs.
+- **Topics:** `jamf`, `jamf-pro`, `macos`, `mdm`, `prestage`,
+  `zero-touch-enrollment`, `code-signing`, `shell-script`
+
+</details>
+
+A small macOS shell script that automates the "fetch → sign → manifest"
+workflow for packages you want to install during Jamf Pro **prestage /
+zero-touch enrollment**.
+
+It will:
+
+1. Download the latest `.pkg` release asset from a list of GitHub
+   repositories (defaults to [`jamf/Setup-Manager`](https://github.com/jamf/Setup-Manager)
+   and [`Jamf-Concepts/setup-checklist`](https://github.com/Jamf-Concepts/setup-checklist)).
+2. Download [`CreatePKGManifest.sh`](https://github.com/mvdbent/Manifest) to
+   generate a Jamf-compatible `manifest.plist` for each package.
+3. Code-sign every downloaded package with `productsign`, using a signing
+   certificate/CA of your choice.
+4. Generate a manifest for each signed package and rename/move it into
+   the working directory, ready to upload alongside the signed `.pkg`.
+
+> Why sign the packages? Jamf Pro prestage installs (packages installed
+> during Setup Assistant, before a user is logged in) require the
+> package to be signed and referenced via a manifest so the Mac can
+> verify it before installing it.
+
+> **This is only needed for Jamf Pro on-prem installations.** Jamf Cloud
+> includes a Cloud Distribution Point, which already handles signing and
+> hosting for prestage packages automatically. On-prem Jamf Pro instances
+> don't have a Cloud Distribution Point, so packages used for prestage
+> installs must be manually signed and paired with a manifest file
+> (pointing at wherever you host the package yourself) — which is exactly
+> what this script automates.
+
+---
+
+## Requirements
+
+- macOS (the script uses `productsign` and `security`, which are
+  macOS-only)
+- `curl`
+- `productsign` (part of Xcode Command Line Tools)
+- A signing certificate/identity in your keychain (see below)
+- Optional: [`jq`](https://jqlang.github.io/jq/) — if installed, it's
+  used for more reliable GitHub API parsing; the script falls back to
+  `grep`/`sed` if `jq` isn't available.
+
+---
+
+## Usage
+
+```bash
+chmod +x jamf-onprem-prestage-generator.sh
+./jamf-onprem-prestage-generator.sh
+```
+
+You'll be prompted for:
+
+- **Upload URL** — the base URL where the *signed* packages will be
+  hosted once you upload them (e.g. your Jamf Cloud distribution point,
+  or any HTTPS host you control). The script appends the signed
+  package's filename to this URL when building the manifest.
+- **Signing CA Name** — the name of the certificate in your keychain to
+  sign with (see [Configuring the Signing CA](#configuring-the-signing-ca)
+  below).
+
+All output (downloaded packages, signed packages, and manifests) is
+written to a timestamped folder under `~/Downloads/JamfBuild_<timestamp>`.
+
+### Non-interactive usage
+
+Both prompts can be skipped with flags or environment variables, which
+is useful for CI or scripted runs:
+
+```bash
+./jamf-onprem-prestage-generator.sh \
+  --upload-url "https://cdn.example.com/packages/" \
+  --signing-ca "Developer ID Installer: Your Org (TEAMID)"
+```
+
+or via environment variables:
+
+```bash
+export SIGNING_CA="Developer ID Installer: Your Org (TEAMID)"
+export GITHUB_TOKEN="ghp_..."   # optional, see below
+./jamf-onprem-prestage-generator.sh --upload-url "https://cdn.example.com/packages/"
+```
+
+Run `./jamf-onprem-prestage-generator.sh --help` for the full list of options.
+
+---
+
+## Configuring the Signing CA
+
+The signing identity is **not hardcoded** — it's fully configurable, in
+order of precedence:
+
+1. `--signing-ca "<Name>"` command-line flag
+2. `SIGNING_CA` environment variable
+3. Interactive prompt (falls back to the `DEFAULT_SIGNING_CA` value set
+   at the top of the script, `JamfSign` by default)
+
+The value must match the **Common Name** of a certificate/identity
+already present in your keychain, exactly as `productsign` expects it.
+The script verifies the certificate exists before it starts signing
+packages, so a typo fails fast instead of failing partway through.
+
+### Where do I get a signing certificate?
+
+The easiest way to get a certificate suitable for signing packages used
+in a Jamf Pro prestage install is to generate one from **Jamf Pro's
+built-in CA**. Jamf has a step-by-step guide for this:
+
+➡️ [Creating a Signing Certificate Using Jamf Pro's Built-in CA to Use for Signing Configuration Profiles and Packages](https://learn.jamf.com/r/en-US/technical-articles/Creating_a_Signing_Certificate_Using_Jamf_Pros_Built-in_CA_to_Use_for_Signing_Configuration_Profiles_and_Packages)
+
+In short, Jamf Pro can act as its own certificate authority and issue a
+signing certificate/private key pair you download and import into the
+keychain on the Mac running this script. That certificate's Common Name
+is what you pass as `SIGNING_CA`. A `Developer ID Installer` certificate
+from your Apple Developer account also works if you already have one.
+
+---
+
+## GitHub API rate limits
+
+Step 1 calls the unauthenticated GitHub REST API
+(`api.github.com/repos/<repo>/releases/latest`), which is limited to 60
+requests/hour per IP. If you hit that limit (e.g. running this
+frequently, or from a shared IP/CI runner), set a
+[personal access token](https://github.com/settings/tokens) as
+`GITHUB_TOKEN` before running the script — no special scopes are needed
+for public repositories:
+
+```bash
+export GITHUB_TOKEN="ghp_xxxxxxxxxxxxxxxxxxxx"
+```
+
+---
+
+## Customizing the repository list
+
+Edit the `REPOS` array near the top of the script to fetch from
+different (or additional) repositories:
+
+```bash
+REPOS=(
+    "jamf/Setup-Manager"
+    "Jamf-Concepts/setup-checklist"
+    "your-org/your-repo"
+)
+```
+
+Each entry must be a public GitHub repository (`owner/repo`) whose
+**latest release** includes a `.pkg` asset.
+
+---
+
+## Known limitations / things to be aware of
+
+- **Latest release only.** The script always takes the latest GitHub
+  release, not a pinned version — re-running it later may pull a newer
+  package.
+- **First `.pkg` asset wins.** If a release has more than one `.pkg`
+  asset (e.g. separate Intel/Apple Silicon builds), the script uses the
+  first one returned by the GitHub API. If you need a specific asset,
+  adjust the `jq`/`grep` filter in the script.
+- **Trusts `CreatePKGManifest.sh` at runtime.** The script downloads and
+  executes [`mvdbent/Manifest`'s `CreatePKGManifest.sh`](https://github.com/mvdbent/Manifest)
+  from `raw.githubusercontent.com` on every run. Review that script (or
+  pin/vendor a copy) if you're running this in an environment with
+  strict supply-chain requirements.
+- **Output is never deleted.** Each run creates a new timestamped
+  folder under `~/Downloads`; nothing is cleaned up automatically, so
+  old build folders will accumulate over time.
+
+---
+
+## Changelog
+
+### 1.2.0
+- Renamed the script/repo to `jamf-onprem-prestage-generator` to make
+  its scope clear: signing + manifest generation for **on-prem** Jamf
+  Pro prestage installs. (Jamf Cloud's Cloud Distribution Point handles
+  this automatically, so Jamf Cloud customers don't need this script.)
+
+### 1.1.1
+- Fixed an `unbound variable` crash on macOS's default Bash (3.2) when
+  `GITHUB_TOKEN` was not set. Bash versions older than 4.4 treat
+  expanding an *empty* array under `set -u` as an error; the optional
+  curl auth-header array is now expanded with a compatibility guard so
+  it works whether or not `GITHUB_TOKEN` is set, on both old and new
+  Bash.
+
+### 1.1.0
+- Made the signing CA fully configurable: `--signing-ca` flag,
+  `SIGNING_CA` environment variable, and a `DEFAULT_SIGNING_CA` config
+  variable, in addition to the original interactive prompt.
+- Added pre-flight checks: confirms the script is running on macOS,
+  confirms `curl`/`productsign`/`security` are available, and verifies
+  the chosen signing certificate exists in the keychain *before*
+  signing any packages.
+- Added optional `GITHUB_TOKEN` support to avoid unauthenticated GitHub
+  API rate limits.
+- Switched GitHub release-asset parsing to `jq` when available, with a
+  fallback to the original `grep`/`sed` parsing.
+- Fixed a potential bug where a stale `/Users/Shared/manifest.plist`
+  from a previous run/iteration could be picked up and mis-attributed
+  to the current package if `CreatePKGManifest.sh` failed silently; the
+  script now removes any existing manifest before each run of the tool.
+- Added `--upload-url` and `--temp-dir` flags for non-interactive use,
+  and `-h`/`--help` usage text.
+- Added upload URL validation and consistent variable quoting.
+
+### 1.0.0
+- Initial version: fetch the latest `.pkg` from a fixed repo list, sign
+  with a hardcoded/prompted CA name, and generate a manifest via
+  `CreatePKGManifest.sh`.
+
+---
+
+## Credits
+
+Originally written by the repo owner; refactored and documented
+(configurable signing CA, pre-flight checks, bug fixes, README, and
+changelog) with the help of Claude (Anthropic).
+
+## License
+
+Add your license of choice here (e.g. MIT) before publishing.
