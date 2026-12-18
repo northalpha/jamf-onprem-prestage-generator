@@ -11,9 +11,21 @@
 # Repository: https://github.com/northalpha/jamf-onprem-prestage-generator
 # License: MIT
 # --- Version -----------------------------------------------------------
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 #
 # --- Changelog -----------------------------------------------------------
+# 1.3.0 (2026-12-18)
+#   - Added --local-pkg <path> (repeatable): sign and create manifests for
+#     locally built packages (e.g. a self-built Platform SSO extension)
+#     that are not published as GitHub releases.
+#     As soon as one --local-pkg is given, the GitHub release download is
+#     skipped; add --with-github to process both in one run.
+#   - Added --manifest-script <path> (or MANIFEST_SCRIPT_PATH) to use a
+#     reviewed local copy of CreatePKGManifest.sh instead of downloading
+#     it from raw.githubusercontent.com on every run.
+#   - Options that take a value now fail with a clear message when the
+#     value is missing; the run aborts if there is no package to process.
+#
 # 1.2.0 (2026-08-31)
 #   - Renamed the script/repo to jamf-onprem-prestage-generator to
 #     clarify its scope: signing + manifest generation for on-prem
@@ -84,6 +96,9 @@ TEMP_DIR="${TEMP_DIR:-$HOME/Downloads/JamfBuild_$(date +%Y%m%d_%H%M%S)}"
 
 SIGNING_CA="${SIGNING_CA:-}"
 UPLOAD_URL_ARG=""
+LOCAL_PKGS=()
+WITH_GITHUB=0
+MANIFEST_SCRIPT_PATH="${MANIFEST_SCRIPT_PATH:-}"
 
 print_usage() {
     cat <<EOF
@@ -95,6 +110,15 @@ Options:
                           and the interactive prompt.
   --upload-url "<URL>"    Base URL the signed packages will be hosted at.
                           Overrides the interactive prompt.
+  --local-pkg "<path>"    Process a locally built .pkg (repeatable). With
+                          at least one local package, the GitHub release
+                          download is skipped unless --with-github is set.
+  --with-github           Also download the GitHub releases when local
+                          packages are given.
+  --manifest-script "<path>"
+                          Use this local copy of CreatePKGManifest.sh
+                          instead of downloading it. Overrides the
+                          MANIFEST_SCRIPT_PATH env var.
   --temp-dir "<path>"     Working directory for downloads/output.
   -h, --help              Show this help text and exit.
 
@@ -107,17 +131,52 @@ Version: ${SCRIPT_VERSION}
 EOF
 }
 
+# Exit with a clear message when an option that needs a value has none.
+require_value() {
+    if [ "$2" -lt 2 ]; then
+        echo "Error: option $1 requires a value."
+        print_usage
+        exit 1
+    fi
+}
+
+# Turn a relative path into an absolute one, because the script changes
+# into the working directory before it uses these paths.
+to_absolute() {
+    case "$1" in
+        /*) echo "$1" ;;
+        *) echo "$PWD/$1" ;;
+    esac
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --signing-ca)
+            require_value "$1" $#
             SIGNING_CA="$2"
             shift 2
             ;;
         --upload-url)
+            require_value "$1" $#
             UPLOAD_URL_ARG="$2"
             shift 2
             ;;
+        --local-pkg)
+            require_value "$1" $#
+            LOCAL_PKGS+=("$(to_absolute "$2")")
+            shift 2
+            ;;
+        --with-github)
+            WITH_GITHUB=1
+            shift
+            ;;
+        --manifest-script)
+            require_value "$1" $#
+            MANIFEST_SCRIPT_PATH="$2"
+            shift 2
+            ;;
         --temp-dir)
+            require_value "$1" $#
             TEMP_DIR="$2"
             shift 2
             ;;
@@ -153,6 +212,36 @@ if command -v jq >/dev/null 2>&1; then
     HAVE_JQ=1
 fi
 
+# Check local packages before any download, so a typo fails fast.
+for PKG in ${LOCAL_PKGS[@]+"${LOCAL_PKGS[@]}"}; do
+    case "$PKG" in
+        *.pkg) ;;
+        *)
+            echo "Error: --local-pkg expects a .pkg file: $PKG"
+            exit 1
+            ;;
+    esac
+    if [ ! -f "$PKG" ]; then
+        echo "Error: local package not found: $PKG"
+        exit 1
+    fi
+done
+
+# GitHub releases are fetched when no local package is given, or when
+# --with-github asks for both.
+USE_GITHUB=1
+if [ ${#LOCAL_PKGS[@]} -gt 0 ] && [ "$WITH_GITHUB" -eq 0 ]; then
+    USE_GITHUB=0
+fi
+
+if [ -n "$MANIFEST_SCRIPT_PATH" ]; then
+    MANIFEST_SCRIPT_PATH="$(to_absolute "$MANIFEST_SCRIPT_PATH")"
+    if [ ! -f "$MANIFEST_SCRIPT_PATH" ]; then
+        echo "Error: manifest script not found: $MANIFEST_SCRIPT_PATH"
+        exit 1
+    fi
+fi
+
 mkdir -p "$TEMP_DIR" || { echo "Error: could not create $TEMP_DIR"; exit 1; }
 cd "$TEMP_DIR" || exit 1
 
@@ -165,7 +254,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "----------------------------------------------------------"
-echo "jamf-onprem-prestage-generator (Manager & Checklist) v${SCRIPT_VERSION}"
+echo "jamf-onprem-prestage-generator v${SCRIPT_VERSION}"
 echo "Working directory: $TEMP_DIR"
 echo "----------------------------------------------------------"
 
@@ -178,7 +267,12 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
     CURL_AUTH_ARGS=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
 fi
 
-for REPO in "${REPOS[@]}"; do
+if [ "$USE_GITHUB" -eq 0 ]; then
+    echo "Skipping GitHub releases (local packages given; add --with-github to include them)."
+    REPOS=()
+fi
+
+for REPO in ${REPOS[@]+"${REPOS[@]}"}; do
     echo "----------------------------------------------------------"
     echo "Processing Repository: $REPO"
 
@@ -213,13 +307,40 @@ for REPO in "${REPOS[@]}"; do
     DOWNLOADED_FILES+=("$FILENAME")
 done
 
-# --- 2. Download manifest tool --------------------------------------------
+# --- 1b. Add locally built packages ---------------------------------------
+
+for PKG in ${LOCAL_PKGS[@]+"${LOCAL_PKGS[@]}"}; do
+    FILENAME=$(basename "$PKG")
+    echo "----------------------------------------------------------"
+    echo "Adding local package: $PKG"
+    if [ -e "$FILENAME" ]; then
+        echo "Error: $FILENAME already exists in $TEMP_DIR (name clash)."
+        exit 1
+    fi
+    cp "$PKG" "$FILENAME" || { echo "Error: could not copy $PKG"; exit 1; }
+    DOWNLOADED_FILES+=("$FILENAME")
+done
+
+if [ ${#DOWNLOADED_FILES[@]} -eq 0 ]; then
+    echo "Error: no packages to process."
+    exit 1
+fi
+
+# --- 2. Get manifest tool --------------------------------------------------
 
 echo ""
-echo "[Step 2/5] Downloading Manifest Tool..."
-curl -L -O "$MANIFEST_SCRIPT_URL"
+if [ -n "$MANIFEST_SCRIPT_PATH" ]; then
+    echo "[Step 2/5] Using local Manifest Tool: $MANIFEST_SCRIPT_PATH"
+    cp "$MANIFEST_SCRIPT_PATH" CreatePKGManifest.sh || {
+        echo "Error: could not copy $MANIFEST_SCRIPT_PATH."
+        exit 1
+    }
+else
+    echo "[Step 2/5] Downloading Manifest Tool..."
+    curl -L -O "$MANIFEST_SCRIPT_URL"
+fi
 if [ ! -f "CreatePKGManifest.sh" ]; then
-    echo "Error: Failed to download CreatePKGManifest.sh."
+    echo "Error: Failed to get CreatePKGManifest.sh."
     exit 1
 fi
 chmod +x CreatePKGManifest.sh
